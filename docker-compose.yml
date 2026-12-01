@@ -1,0 +1,29 @@
+services:
+  mobsf:
+    image: opensecurity/mobile-security-framework-mobsf:v4.6.4
+    environment:
+      - MOBSF_API_KEY=${MOBSF_API_KEY:-aviation-research-static-key}
+    ports:
+      - "8000:8000"
+    healthcheck:
+      test: ["CMD-SHELL", "python3 -c \"import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/api_docs')\""]
+      interval: 10s
+      timeout: 5s
+      retries: 12
+      start_period: 20s
+
+  analyzer:
+    build: .
+    image: ghcr.io/ratherbowl/apkstaticanalyzer:latest
+    depends_on:
+      mobsf:
+        condition: service_healthy
+    environment:
+      - MOBSF_URL=http://mobsf:8000
+      - MOBSF_API_KEY=${MOBSF_API_KEY:-aviation-research-static-key}
+      - JAVA_HEAP=${JAVA_HEAP:-4g}
+      - FLOWDROID_TIMEOUT=${FLOWDROID_TIMEOUT:-1800}
+      - RUN_BY=${RUN_BY:-}
+    volumes:
+      - ./apks:/data/apks:ro
+      - ./results:/data/results

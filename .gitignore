@@ -1,5 +1,7 @@
 AccountDeletionAnalyzer/*
 AccountDeletionAnalyzer_Ubuntu/*
+apks/*
 results/*
 test/*
 __pycache__/*
+*.pyc

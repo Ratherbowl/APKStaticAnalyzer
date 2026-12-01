@@ -13,14 +13,14 @@ import flow_droid_script as fd
 PROJECT_DIR = Path(__file__).resolve().parent
 
 # APK_INPUT_DIR = PROJECT_DIR / "AccountDeletionAnalyzer_Ubuntu" / "apks"
-APK_INPUT_DIR = PROJECT_DIR / "test"
-ARTIFACTS_DIR = PROJECT_DIR / "results"
-ADF_DIR = PROJECT_DIR / "AccountDeletionAnalyzer_Ubuntu"
-FLOWDROID_JAR = PROJECT_DIR / "tools" / "flowdroid" / "soot-infoflow-cmd-2.13.0-jar-with-dependencies.jar"
-ANDROID_JARS = Path("/mnt/c/Users/darda.LAPTOP-P9KGA7VP/AppData/Local/Android/Sdk/platforms")
+APK_INPUT_DIR = Path(os.getenv("APK_INPUT_DIR", PROJECT_DIR / "AccountDeletionAnalyzer_Ubuntu" / "apks"))
+ARTIFACTS_DIR = Path(os.getenv("ARTIFACTS_DIR", PROJECT_DIR / "results"))
+ADF_DIR = Path(os.getenv("ADF_DIR", PROJECT_DIR / "AccountDeletionAnalyzer_Ubuntu"))
+FLOWDROID_JAR = Path(os.getenv("FLOWDROID_JAR", PROJECT_DIR / "tools" / "flowdroid" / "soot-infoflow-cmd-2.13.0-jar-with-dependencies.jar"))
+ANDROID_JARS = Path(os.getenv("ANDROID_JARS", "/mnt/c/Users/darda.LAPTOP-P9KGA7VP/AppData/Local/Android/Sdk/platforms"))
 
-MOBSF_URL = "http://localhost:8000"
-MOBSF_API_KEY = os.getenv("MOBSF_API_KEY")
+MOBSF_URL = os.getenv("MOBSF_URL", "http://localhost:8000")
+MOBSF_API_KEY = os.getenv("MOBSF_API_KEY", "")
 HEADERS = {"Authorization": MOBSF_API_KEY}
 DANGEROUS_PERM_REVIEW_THRESHOLD = 5
 
@@ -541,7 +541,7 @@ def _mapComplianceFindings(row: dict, fd_leaks: list[dict] | None = None, adf_de
 
     return "; ".join(mappings) if mappings else "None (no static findings flagged)"
 
-def main(flowdroid_timeout: int = 1800, retry_fast: bool = True, run_by: str = "") -> None:
+def main(flowdroid_timeout: int = 1800, retry_fast: bool = True, run_by: os.getenv("RUN_BY", "")) -> None:
     """Orchestrates MobSF, ADF (deletion + health), and FlowDroid into one master CSV."""
     # Sync FlowDroid module paths with this script's constants and validate
     fd.FLOWDROID_JAR = FLOWDROID_JAR

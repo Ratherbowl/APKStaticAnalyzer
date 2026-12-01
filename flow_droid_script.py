@@ -48,7 +48,7 @@ WRAPPER_JAR = PROJECT_DIR / "tools/flowdroid/flowdroid-multidex.jar"
 WRAPPER_MAIN = "FlowDroidMultiDex"  # its main class; launched via -cp, not -jar, so the wrapper runs first
 
 # Android SDK "platforms" folder (path differs per operating system).
-ANDROID_PLATFORMS = Path("/mnt/c/Users/darda.LAPTOP-P9KGA7VP/AppData/Local/Android/Sdk/platforms")
+ANDROID_PLATFORMS = Path(os.getenv("ANDROID_JARS"))
 
 # Project sources/sinks list; its "% @category" headers label leaks in leaks.csv.
 # FlowDroid's original default list: ~/tools/flowdroid/SourcesAndSinks.txt
@@ -58,7 +58,7 @@ SOURCES_SINKS = PROJECT_DIR / "aviation_sources_sinks.txt"
 TAINT_WRAPPER = PROJECT_DIR / "tools/flowdroid/EasyTaintWrapperSource.txt"
 
 # Heap per run. (heap size) x (parallel jobs) must fit in RAM.
-JAVA_HEAP = "8g"  # big apps need 4-8g; less tends to end in OutOfMemoryError
+JAVA_HEAP = os.getenv("JAVA_HEAP", "8g")  # big apps need 4-8g; less tends to end in OutOfMemoryError
 
 
 #running flowdroid

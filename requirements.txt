@@ -1,2 +1,10 @@
 #For future reference when we get more python modules
 requests
+click==8.1.8
+joblib==1.4.2
+langdetect==1.0.9
+nltk==3.5
+-e git+https://github.com/emilmont/pyStatParser.git@0e4990d7c1f0e3a0e0626ea2059ffd9030edf323#egg=pyStatParser
+regex==2024.11.6
+six==1.17.0
+tqdm==4.67.1
