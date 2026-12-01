@@ -21,6 +21,7 @@ ANDROID_JARS = Path("/mnt/c/Users/darda.LAPTOP-P9KGA7VP/AppData/Local/Android/Sd
 MOBSF_URL = "http://localhost:8000"
 MOBSF_API_KEY = os.getenv("MOBSF_API_KEY")
 HEADERS = {"Authorization": MOBSF_API_KEY}
+DANGEROUS_PERM_REVIEW_THRESHOLD = 5
 
 def get_all_apks():
     """Returns a list of all .apk files in the APK_INPUT_DIR."""
@@ -159,8 +160,8 @@ def _parseCertificatePinning(code_findings: dict, net_findings: list) -> dict:
 
     # Check for pinning in network security config findings
     for finding in net_findings:
-        title = str(finding.get("title", "").lower())
-        desc = str(finding.get("description", "").lower())
+        title = str(finding.get("title") or "").lower()
+        desc = str(finding.get("description") or "").lower()
         severity = str(finding.get("severity", "")).lower()
 
         # Check if the finding is related to pinning and not a vulnerability (e.g., secure or info severity without "missing" in description)
@@ -410,6 +411,115 @@ def _prepareMasterCsv(csv_path: Path, fieldnames: list[str]) -> set[str]:
     print(f"[*] Resume check: {len(good_rows)} complete (skipping), {requeue_count} failed (re-running).")
     return set(good_rows.keys())
 
+def _mapComplianceFindings(row: dict, fd_leaks: list[dict] | None = None, adf_del_ok: bool | None = None) -> str:
+    """
+    Rule-based Compliance Mapping Engine for Tab 3 (compliance_findings_mapped).
+    Maps machine-measured MobSF, ADF, and FlowDroid findings to OWASP MASVS,
+    NIST SP 800-53, HIPAA, RTCA DO-326A, and FAA AC 120-76E clauses.
+    """
+    mappings: list[str] = []
+
+    def add(entry: str) -> None:
+        if entry not in mappings:
+            mappings.append(entry)
+
+    mobsf_ok = row.get("mobsf_status") == "Success"
+    adf_any_ok = row.get("adf_status") in ("Success", "Partial Success")
+    del_check_ok = (row.get("adf_deletion_status") == "Success") if adf_del_ok is None else adf_del_ok
+    fd_ok = str(row.get("flowdroid_status", "")).startswith("ok")
+
+    if not (mobsf_ok or adf_any_ok or fd_ok):
+        return "Incomplete (all tools failed)"
+
+    if mobsf_ok:
+        if row.get("cleartext_traffic_allowed") == "Yes":
+            add("OWASP-MASVS-NETWORK-1 (fail: cleartext_traffic_allowed)")
+            add("NIST-800-53-SC-8 (fail: cleartext_traffic_allowed)")
+
+        if row.get("cert_pinning_present") == "No":
+            add("OWASP-MASVS-NETWORK-2 (review: cert_pinning_absent)")
+
+        if row.get("insecure_data_storage_detected") == "Yes":
+            add("OWASP-MASVS-STORAGE-1 (fail: insecure_data_storage)")
+            add("NIST-800-53-SC-28 (fail: insecure_data_storage)")
+
+        if row.get("encryption_at_rest_detected") == "No":
+            add("OWASP-MASVS-CRYPTO-1 (review: encryption_at_rest_not_detected)")
+
+        if row.get("hardcoded_secret_found") == "Yes":
+            add("OWASP-MASVS-STORAGE-1 (fail: hardcoded_secrets_found)")
+            add("NIST-800-53-IA-5 (fail: hardcoded_secrets_found)")
+
+        if row.get("exported_components_unprotected") == "Yes":
+            add("NIST-800-53-AC-3 (fail: unprotected_exported_components)")
+            add("OWASP-MASVS-PLATFORM-1 (fail: unprotected_exported_components)")
+
+        if row.get("webview_insecure_config_detected") == "Yes":
+            add("OWASP-MASVS-PLATFORM-2 (fail: insecure_webview_config)")
+            add("NIST-800-53-SI-10 (fail: insecure_webview_config)")
+
+        try:
+            num_perms = int(row.get("num_dangerous_permissions", 0))
+        except (TypeError, ValueError):
+            num_perms = 0
+        if num_perms >= DANGEROUS_PERM_REVIEW_THRESHOLD:
+            add(f"NIST-800-53-AC-6 (review: {num_perms}_dangerous_permissions)")
+
+        do326a_flags = []
+        if row.get("hardcoded_secret_found") == "Yes":
+            do326a_flags.append("secrets")
+        if row.get("cleartext_traffic_allowed") == "Yes":
+            do326a_flags.append("cleartext")
+        if row.get("insecure_data_storage_detected") == "Yes":
+            do326a_flags.append("insecure_storage")
+        if do326a_flags:
+            add(f"RTCA-DO-326A (review: {'+'.join(do326a_flags)})")
+
+    # 2. ADF Account Deletion & Data Lifecycle Rules
+    if del_check_ok and row.get("delete_account_class_found") == "No":
+        add("NIST-800-53-MP-6 (review: no_delete_account_code_found)")
+        add("FAA-AC-120-76E (review: no_delete_account_code_found)")
+
+    # 3. Merged Health Indicators (MobSF + ADF) -> HIPAA Relevance
+    if (mobsf_ok or adf_any_ok) and row.get("health_related_permission_or_sdk_detected") == "Yes":
+        health_risk = mobsf_ok and (
+            row.get("cleartext_traffic_allowed") == "Yes"
+            or row.get("insecure_data_storage_detected") == "Yes"
+        )
+        status = "fail" if health_risk else "review"
+        add(f"HIPAA-164.312 ({status}: health_data_indicator_detected)")
+
+    # 4. FlowDroid Sensitive Dataflow Rules (by sink category from aviation_sources_sinks.txt)
+    if fd_ok:
+        leaks = fd_leaks or []
+        sink_cats = {leak.get("sink_category", "UNCATEGORIZED") for leak in leaks}
+        matched_sink_rule = False
+
+        if sink_cats & {"NETWORK", "THIRD_PARTY_ANALYTICS", "CRASH_REPORTING"}:
+            add("NIST-800-53-SC-7 (review: sensitive_dataflow_to_external_sink)")
+            add("FAA-AC-120-76E (review: third_party_or_network_dataflow)")
+            matched_sink_rule = True
+
+        if sink_cats & {"LOG", "LOCAL_STORAGE"}:
+            add("OWASP-MASVS-STORAGE-2 (fail: sensitive_dataflow_to_log_or_storage)")
+            matched_sink_rule = True
+
+        if sink_cats & {"SHARED_WITH_OTHER_APPS", "INTER_APP_MESSAGE"}:
+            add("OWASP-MASVS-PLATFORM-1 (review: sensitive_dataflow_inter_app)")
+            add("NIST-800-53-AC-3 (review: sensitive_dataflow_inter_app)")
+            matched_sink_rule = True
+
+        if not matched_sink_rule:
+            try:
+                leak_count = int(row.get("sensitive_dataflow_count", 0))
+            except (TypeError, ValueError):
+                leak_count = 0
+            if leak_count > 0:
+                add(f"NIST-800-53-PT-2 (review: {leak_count}_sensitive_dataflows)")
+
+    return "; ".join(mappings) if mappings else "None (no static findings flagged)"
+
+
 def main(flowdroid_timeout: int = 1800, retry_fast: bool = True, run_by: str = "") -> None:
     """Orchestrates MobSF, ADF (deletion + health), and FlowDroid into one master CSV."""
     # Sync FlowDroid module paths with this script's constants and validate
@@ -516,6 +626,7 @@ def main(flowdroid_timeout: int = 1800, retry_fast: bool = True, run_by: str = "
             print(f"[*] Running FlowDroid for {app_id}...")
             try:
                 fd_res = fd.run_one(apk_path, flowdroid_dir, flowdroid_timeout, retry_fast)
+                fd_leaks = fd_res["leaks"]
                 row["sensitive_dataflow_count"] = fd_res["leaks_found"]
                 row["sensitive_dataflow_examples"] = _summarizeLeaks(fd_res["leaks"])
                 row["flowdroid_status"] = fd_res["status"]
@@ -527,6 +638,11 @@ def main(flowdroid_timeout: int = 1800, retry_fast: bool = True, run_by: str = "
                 row["flowdroid_status"] = f"Error: {exc}"
                 notes_parts.append(f"FlowDroid failed: {exc}")
                 traceback.print_exc()
+
+            # Compliance Mapping Engine
+            row["compliance_findings_mapped"] = _mapComplianceFindings(
+                row, fd_leaks=fd_leaks, adf_del_ok=(del_dot is not None)
+            )
 
             row["notes"] = " | ".join(notes_parts)
 
