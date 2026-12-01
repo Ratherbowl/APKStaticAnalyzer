@@ -12,7 +12,8 @@ import flow_droid_script as fd
 
 PROJECT_DIR = Path(__file__).resolve().parent
 
-APK_INPUT_DIR = PROJECT_DIR / "AccountDeletionAnalyzer_Ubuntu" / "apks"
+# APK_INPUT_DIR = PROJECT_DIR / "AccountDeletionAnalyzer_Ubuntu" / "apks"
+APK_INPUT_DIR = PROJECT_DIR / "test"
 ARTIFACTS_DIR = PROJECT_DIR / "results"
 ADF_DIR = PROJECT_DIR / "AccountDeletionAnalyzer_Ubuntu"
 FLOWDROID_JAR = PROJECT_DIR / "tools" / "flowdroid" / "soot-infoflow-cmd-2.13.0-jar-with-dependencies.jar"
@@ -111,7 +112,82 @@ def adfParse(deletion_dot: Path | None, health_dot: Path | None = None) -> dict:
         "delete_account_string_evidence": ", ".join(del_evidence) if del_evidence else "None",
         "adf_health_detected": "Yes" if health_evidence else "No",
     }
-    
+
+def _mobsfDeleteScan(scan_hash: str) -> None:
+    """Deletes the uploaded APK and scan artifacts from the MobSF container."""
+    try:
+        res = requests.post(
+            f"{MOBSF_URL}/api/v1/delete_scan",
+            headers=HEADERS,
+            data={"hash": scan_hash},
+            timeout=60,
+        )
+        if res.status_code == 200:
+            print(f"[*] Deleted scan {scan_hash} from MobSF container.")
+        else:
+            print(f"[!] MobSF delete_scan failed (HTTP {res.status_code}): {res.text}")
+    except Exception as e:
+        print(f"[!] MobSF delete_scan error for {scan_hash}: {e}")
+
+def mobsfScan(app_id: str, apk_file: Path, output_dir: Path, delete_after_scan: bool = True):
+    """Uploads, scans, saves JSON report locally, and optionally deletes the scan from MobSF."""
+    print(f"[*] Submitting {apk_file.name} to MobSF Docker...")
+    scan_hash = None
+    try:
+        with open(apk_file, "rb") as f:
+            files = {"file": (f"{app_id}.apk", f, "application/vnd.android.package-archive")}
+            upload_res = requests.post(f"{MOBSF_URL}/api/v1/upload", headers=HEADERS, files=files, timeout=300)
+
+        if upload_res.status_code != 200:
+            print(f"[!] MobSF upload failed: {upload_res.text}")
+            return None
+
+        upload_data = upload_res.json()
+        scan_hash = upload_data.get("hash")
+        file_name = upload_data.get("file_name")
+
+        if not scan_hash:
+            print(f"[!] MobSF upload response missing hash: {upload_data}")
+            return None
+        if not file_name:
+            print(f"[!] MobSF upload response missing file_name: {upload_data}")
+            return None
+
+        scan_payload = {"scan_type": "apk", "file_name": file_name, "hash": scan_hash}
+        
+        # 2. Trigger the scan. MobSF returns the FULL JSON report right here when it finishes.
+        scan_res = requests.post(f"{MOBSF_URL}/api/v1/scan", headers=HEADERS, data=scan_payload, timeout=600)
+        
+        if scan_res.status_code != 200:
+            print(f"[!] MobSF Scan Endpoint Failed (HTTP {scan_res.status_code}): {scan_res.text}")
+            return None
+
+        # 3. Grab the report directly from the scan response
+        report_data = scan_res.json()
+
+        # 4. Catch soft errors (where MobSF returns HTTP 200 but hands back an error JSON)
+        if "error" in report_data:
+            print(f"[!] MobSF API Error: {report_data['error']} | Payload sent: {scan_payload}")
+            return report_data
+
+        # 5. Save to file
+        static_scan_dir = output_dir / "static_scan"
+        static_scan_dir.mkdir(parents=True, exist_ok=True)
+        report_file = static_scan_dir / "mobsf_report.json"
+        
+        with open(report_file, "w", encoding="utf-8") as out:
+            json.dump(report_data, out, indent=4)
+
+        print(f"[*] Success! Report saved to {report_file}")
+        return report_data
+    except Exception as e:
+        print(f"[!] MobSF scan failed: {e}")
+        traceback.print_exc()
+        return None
+    finally:
+        if delete_after_scan and scan_hash:
+            _mobsfDeleteScan(scan_hash)
+ 
 def _parseExportedComponents(manifest_findings: list) -> dict:
     """Parses exported components findings from MobSF report."""
     # Loop through each finding and categorize exported components based on protection status
@@ -262,60 +338,6 @@ def mobsfParse(report_data: dict):
     }
 
     return results
-
-def mobsfScan(app_id:str, apk_file: Path, output_dir: Path):
-    """Uploads, scans, and retrieves JSON report from MobSF REST API."""
-    print(f"[*] Submitting {apk_file.name} to MobSF Docker...")
-    try:
-        with open (apk_file, "rb") as f:
-            files = {"file": (f"{app_id}.apk", f, "application/vnd.android.package-archive")}
-            upload_res = requests.post(f"{MOBSF_URL}/api/v1/upload", headers=HEADERS, files=files, timeout=300)
-
-        if upload_res.status_code != 200:
-            print(f"[!] MobSF upload failed: {upload_res.text}")
-            return None
-
-        upload_data = upload_res.json()
-
-        #Added a small bit of error checking
-        if not upload_data.get("hash"):
-            print(f"[!] MobSF upload response missing hash: {upload_data}")
-            return None
-        if not upload_data.get("file_name"):
-            print(f"[!] MobSF upload response missing file_name: {upload_data}")
-            return None
-
-        scan_payload = {"scan_type": "apk", "file_name": upload_data.get("file_name"), "hash": upload_data.get("hash")}
-        
-        # 2. Trigger the scan. MobSF returns the FULL JSON report right here when it finishes.
-        scan_res = requests.post(f"{MOBSF_URL}/api/v1/scan", headers=HEADERS, data=scan_payload, timeout=600)
-        
-        if scan_res.status_code != 200:
-            print(f"[!] MobSF Scan Endpoint Failed (HTTP {scan_res.status_code}): {scan_res.text}")
-            return None
-
-        # 3. Grab the report directly from the scan response
-        report_data = scan_res.json()
-
-        # 4. Catch soft errors (where MobSF returns HTTP 200 but hands back an error JSON)
-        if "error" in report_data:
-            print(f"[!] MobSF API Error: {report_data['error']} | Payload sent: {scan_payload}")
-            return report_data
-
-        # 5. Save to file
-        static_scan_dir = output_dir / "static_scan"
-        static_scan_dir.mkdir(parents=True, exist_ok=True)
-        report_file = static_scan_dir / "mobsf_report.json"
-        
-        with open(report_file, "w", encoding="utf-8") as out:
-            json.dump(report_data, out, indent=4)
-
-        print(f"[*] Success! Report saved to {report_file}")
-        return report_data
-    except Exception as e:
-        print(f"[!] MobSF scan failed: {e}")
-        traceback.print_exc()
-        return None
 
 CSV_HEADERS = [
     "app_id",
@@ -518,7 +540,6 @@ def _mapComplianceFindings(row: dict, fd_leaks: list[dict] | None = None, adf_de
                 add(f"NIST-800-53-PT-2 (review: {leak_count}_sensitive_dataflows)")
 
     return "; ".join(mappings) if mappings else "None (no static findings flagged)"
-
 
 def main(flowdroid_timeout: int = 1800, retry_fast: bool = True, run_by: str = "") -> None:
     """Orchestrates MobSF, ADF (deletion + health), and FlowDroid into one master CSV."""
