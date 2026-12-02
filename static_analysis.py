@@ -55,7 +55,7 @@ def _extractDotEvidence(dot_file: Path | None) -> list[str]:
 
     return evidence_items
 
-def adfScan(app_id: str, apk_file: Path) -> dict[str, Path | None]:
+def adfScan(app_id: str, apk_file: Path, reuse_existing: bool = True) -> dict[str, Path | None]:
     """Runs adf_delete.sh and adf_health.sh and copies the resulting .dot files to output_dir."""
     print(f"[*] Running ADF (deletion & health) for {app_id}...")
     scripts = {
@@ -73,6 +73,12 @@ def adfScan(app_id: str, apk_file: Path) -> dict[str, Path | None]:
             continue
 
         expected_dot = ADF_DIR / "output" / apk_stem / dot_filename
+
+        if reuse_existing and expected_dot.exists() and expected_dot.stat().st_size > 0:
+            results[key] = expected_dot
+            print(f"[*] Reusing existing {dot_filename} at {expected_dot}")
+            continue
+
         expected_dot.unlink(missing_ok=True)
 
         print(f"  -> Executing {script_path.name}...")
@@ -644,12 +650,38 @@ def main(flowdroid_timeout: int = 1800, retry_fast: bool = True, run_by: str = "
             row["health_related_permission_or_sdk_detected"] = ("Yes" if mobsf_health == "Yes" or adf_health == "Yes" else "No")
 
             # FlowDroid Scan and Parse
-            print(f"[*] Running FlowDroid for {app_id}...")
+            fd_leaks = []
             try:
-                fd_res = fd.run_one(apk_path, flowdroid_dir, flowdroid_timeout, retry_fast)
+                fd_log = flowdroid_dir / "logs" / f"{app_id}.log"
+                fd_xml = flowdroid_dir / "xml" / f"{app_id}.xml"
+                fd_res = None
+
+                if fd_log.exists() and fd_log.stat().st_size > 0:
+                    log_text = fd_log.read_text(encoding="utf-8", errors="ignore")
+                    # Check only the last command attempt in the log (handles SPARK -> CHA retries)
+                    last_attempt = log_text.split("=== Command:")[-1]
+                    cached_status, cached_notes = fd.check_log(last_attempt)
+
+                    if cached_status == "ok":
+                        if "-cg CHA" in last_attempt:
+                            cached_status = "ok(CHA)"
+                        cached_leaks = fd.parse_leaks(fd_xml, app_id) if fd_xml.is_file() else []
+                        fd_res = {
+                            "apk": app_id,
+                            "status": cached_status,
+                            "leaks_found": len(cached_leaks),
+                            "notes": cached_notes,
+                            "leaks": cached_leaks,
+                        }
+                        print(f"[*] Reusing FlowDroid results for {app_id} ({cached_status}, {len(cached_leaks)} leaks)")
+
+                if fd_res is None:
+                    print(f"[*] Running FlowDroid for {app_id}...")
+                    fd_res = fd.run_one(apk_path, flowdroid_dir, flowdroid_timeout, retry_fast)
+
                 fd_leaks = fd_res["leaks"]
                 row["sensitive_dataflow_count"] = fd_res["leaks_found"]
-                row["sensitive_dataflow_examples"] = _summarizeLeaks(fd_res["leaks"])
+                row["sensitive_dataflow_examples"] = _summarizeLeaks(fd_leaks)
                 row["flowdroid_status"] = fd_res["status"]
                 if fd_res.get("notes"):
                     notes_parts.append(fd_res["notes"])
@@ -664,7 +696,6 @@ def main(flowdroid_timeout: int = 1800, retry_fast: bool = True, run_by: str = "
             row["compliance_findings_mapped"] = _mapComplianceFindings(
                 row, fd_leaks=fd_leaks, adf_del_ok=(del_dot is not None)
             )
-
             row["notes"] = " | ".join(notes_parts)
 
             # Write and Flush Immediately
