@@ -23,7 +23,7 @@ logdir=logs
 # /usr/bin/time binary -- macOS ships BSD time, which doesn't support the
 # GNU-only "-f" format flag ("illegal option"), and that failure happens
 # before adf.sh ever runs. The builtin works identically on macOS and Linux.
-un_one() {
+run_one() {
     local f="$1"
     local base
     base=$(basename -- "$f")
